@@ -878,12 +878,9 @@ Look for "2/2" ready replicas!
         )
         console.print()
 
-    def reset_mission(self, level_path):
-        """Remove everything a level (and the player) created so it can be redeployed"""
-        console.print("\n[yellow]🔄 Resetting level resources...[/yellow]")
+    def clear_pod_finalizers(self):
+        """Strip finalizers from pods so deleting them can't block forever (e.g. level 53)"""
         ns = K8SQUEST_NAMESPACE
-
-        # Pods stuck on finalizers (e.g. level 53) would block deletion
         pods = subprocess.run(
             ["kubectl", "get", "pods", "-n", ns, "-o", "name"],
             capture_output=True, text=True,
@@ -894,6 +891,13 @@ Look for "2/2" ready replicas!
                  "-p", '{"metadata":{"finalizers":null}}'],
                 capture_output=True, text=True,
             )
+
+    def reset_mission(self, level_path):
+        """Remove everything a level (and the player) created so it can be redeployed"""
+        console.print("\n[yellow]🔄 Resetting level resources...[/yellow]")
+        ns = K8SQUEST_NAMESPACE
+
+        self.clear_pod_finalizers()
 
         # Workloads first so PVCs are no longer protected by running pods
         subprocess.run(
@@ -932,10 +936,12 @@ Look for "2/2" ready replicas!
 
     def play_level_with_restart(self, level_path, level_name):
         """Play a level, replaying it each time the player restarts it"""
+        show_intro = True
         while True:
-            result = self.play_level(level_path, level_name)
+            result = self.play_level(level_path, level_name, show_intro=show_intro)
             if result is not RESTART_LEVEL:
                 return result
+            show_intro = False
 
     def deploy_mission(self, level_path, level_name):
         """Deploy the broken Kubernetes resources"""
@@ -979,8 +985,10 @@ Look for "2/2" ready replicas!
 
             # Clean up resources from previous level (without deleting the namespace)
             progress.update(task, description="Cleaning up previous level...")
+            self.clear_pod_finalizers()
             subprocess.run(
-                ["kubectl", "delete", "all", "--all", "-n", K8SQUEST_NAMESPACE, "--ignore-not-found"],
+                ["kubectl", "delete", "all", "--all", "-n", K8SQUEST_NAMESPACE,
+                 "--ignore-not-found", "--timeout=60s"],
                 capture_output=True, text=True,
             )
 
@@ -1089,12 +1097,12 @@ Look for "2/2" ready replicas!
             )
             return False
 
-    def play_level(self, level_path, level_name):
+    def play_level(self, level_path, level_name, show_intro=True):
         """Play a single level with retro gaming UI"""
         mission = self.load_mission(level_path)
 
-        # Show retro level start screen
-        if RETRO_UI_ENABLED:
+        # Show retro level start screen (skipped when replaying after a restart)
+        if RETRO_UI_ENABLED and show_intro:
             level_num = int(level_name.split("-")[1]) if "level-" in level_name else 0
             show_level_start(
                 level_num,

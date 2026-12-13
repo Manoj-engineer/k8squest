@@ -27,6 +27,16 @@ class PlayLevelWithRestartTests(unittest.TestCase):
             self.assertTrue(game.play_level_with_restart(Path("p"), "level-1"))
         self.assertEqual(play.call_count, 3)
 
+    def test_intro_is_only_shown_on_the_first_play(self):
+        game = make_game()
+        with mock.patch.object(
+            game, "play_level", side_effect=[RESTART_LEVEL, RESTART_LEVEL, True]
+        ) as play:
+            game.play_level_with_restart(Path("p"), "level-1")
+        self.assertEqual(
+            [c.kwargs["show_intro"] for c in play.call_args_list], [True, False, False]
+        )
+
     def test_quit_or_decline_result_is_returned_without_replay(self):
         game = make_game()
         with mock.patch.object(game, "play_level", return_value=False) as play:
@@ -79,6 +89,25 @@ class RestartActionTests(unittest.TestCase):
         result, reset = self.run_action(web=True, confirm=True)
         self.assertEqual(result, "quit")
         reset.assert_not_called()
+
+
+class FinalizerCleanupTests(unittest.TestCase):
+    def test_deploy_clears_pod_finalizers_before_deleting_the_previous_level(self):
+        calls = []
+
+        def fake_run(command, **kwargs):
+            calls.append(" ".join(command))
+            return mock.Mock(returncode=0, stdout="pod/zombie\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as level, \
+                mock.patch.object(game_engine.subprocess, "run", side_effect=fake_run), \
+                mock.patch.object(game_engine.console, "print"):
+            self.assertTrue(make_game().deploy_mission(Path(level), "level-x"))
+
+        patch = next(i for i, c in enumerate(calls) if "patch pod/zombie" in c)
+        delete_all = next(i for i, c in enumerate(calls) if "delete all --all" in c)
+        self.assertLess(patch, delete_all)
+        self.assertIn("--timeout=", calls[delete_all])
 
 
 class ResetMissionTests(unittest.TestCase):
