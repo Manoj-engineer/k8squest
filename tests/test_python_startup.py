@@ -34,7 +34,8 @@ class PythonStartupTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix="k8squest startup ")
         self.addCleanup(self.temporary.cleanup)
-        self.root = Path(self.temporary.name)
+        # Resolve symlinks (e.g. /var -> /private/var on macOS) so paths match sys.executable and cwd
+        self.root = Path(self.temporary.name).resolve()
         self.project = self.root / "project"
         (self.project / "engine").mkdir(parents=True)
         for name in ("play.sh", "install.sh", "requirements.txt", "engine/python_env.sh"):
