@@ -77,6 +77,23 @@ K8SQUEST_WEB = os.environ.get("K8SQUEST_WEB", "").lower() in ("1", "true")
 K8SQUEST_LEVEL = os.environ.get("K8SQUEST_LEVEL", "")
 K8S_CLUSTER_TYPE = os.environ.get("K8S_CLUSTER_TYPE", "kind")
 
+# Returned by play_level when the player restarts the level
+RESTART_LEVEL = object()
+
+# Namespaced kinds not covered by `kubectl delete all`
+RESET_NAMESPACED_KINDS = (
+    "pvc,configmap,secret,serviceaccount,role,rolebinding,networkpolicy,"
+    "resourcequota,limitrange,poddisruptionbudget,ingress"
+)
+# Cluster-scoped kinds a level's broken.yaml may create; removed on restart
+RESET_CLUSTER_KINDS = {
+    "PersistentVolume",
+    "StorageClass",
+    "PriorityClass",
+    "ClusterRole",
+    "ClusterRoleBinding",
+}
+
 if not os.environ.get("KUBECONFIG"):
     home = os.path.expanduser("~")
     if K8S_CLUSTER_TYPE == "k3s":
@@ -861,6 +878,65 @@ Look for "2/2" ready replicas!
         )
         console.print()
 
+    def reset_mission(self, level_path):
+        """Remove everything a level (and the player) created so it can be redeployed"""
+        console.print("\n[yellow]🔄 Resetting level resources...[/yellow]")
+        ns = K8SQUEST_NAMESPACE
+
+        # Pods stuck on finalizers (e.g. level 53) would block deletion
+        pods = subprocess.run(
+            ["kubectl", "get", "pods", "-n", ns, "-o", "name"],
+            capture_output=True, text=True,
+        )
+        for pod in pods.stdout.split():
+            subprocess.run(
+                ["kubectl", "patch", pod, "-n", ns, "--type=merge",
+                 "-p", '{"metadata":{"finalizers":null}}'],
+                capture_output=True, text=True,
+            )
+
+        # Workloads first so PVCs are no longer protected by running pods
+        subprocess.run(
+            ["kubectl", "delete", "all", "--all", "-n", ns,
+             "--ignore-not-found", "--timeout=60s"],
+            capture_output=True, text=True,
+        )
+        subprocess.run(
+            ["kubectl", "delete", RESET_NAMESPACED_KINDS, "-n", ns,
+             "--field-selector=metadata.name!=default,metadata.name!=kube-root-ca.crt",
+             "--ignore-not-found", "--timeout=60s"],
+            capture_output=True, text=True,
+        )
+
+        for kind, name in self._cluster_scoped_resources(level_path):
+            subprocess.run(
+                ["kubectl", "delete", kind.lower(), name, "--ignore-not-found", "--timeout=60s"],
+                capture_output=True, text=True,
+            )
+
+    @staticmethod
+    def _cluster_scoped_resources(level_path):
+        """(kind, name) of cluster-scoped objects defined in the level's broken.yaml"""
+        try:
+            docs = list(yaml.safe_load_all((level_path / "broken.yaml").read_text(encoding="utf-8")))
+        except (OSError, yaml.YAMLError):
+            return []
+        return [
+            (doc["kind"], doc["metadata"]["name"])
+            for doc in docs
+            if isinstance(doc, dict)
+            and doc.get("kind") in RESET_CLUSTER_KINDS
+            and isinstance(doc.get("metadata"), dict)
+            and doc["metadata"].get("name")
+        ]
+
+    def play_level_with_restart(self, level_path, level_name):
+        """Play a level, replaying it each time the player restarts it"""
+        while True:
+            result = self.play_level(level_path, level_name)
+            if result is not RESTART_LEVEL:
+                return result
+
     def deploy_mission(self, level_path, level_name):
         """Deploy the broken Kubernetes resources"""
         console.print("\n[yellow]🚀 Deploying mission environment...[/yellow]")
@@ -1117,6 +1193,7 @@ Look for "2/2" ready replicas!
                     "  [cyan]solution[/cyan]  - 📄 View the solution.yaml file"
                 )
                 console.print("  [cyan]validate[/cyan]  - ✅ Test if you've fixed it")
+                console.print("  [cyan]restart[/cyan]   - 🔄 Restart this level")
                 console.print("  [cyan]skip[/cyan]      - ⏭️  Skip this level")
                 console.print("  [cyan]quit[/cyan]      - 🚪 Exit the game")
                 console.print("=" * 60)
@@ -1127,13 +1204,14 @@ Look for "2/2" ready replicas!
                 action = Prompt.ask(
                     "⚔️  Choose your action",
                     choices=[
-                        "check",
-                        "guide",
-                        "hints",
-                        "solution",
-                        "validate",
+                        "check","c",
+                        "guide","g",
+                        "hints","h",
+                        "solution","s",
+                        "validate","v",
+                        "restart","r",
                         "skip",
-                        "quit",
+                        "quit","q",
                     ],
                     default="check",
                 )
@@ -1141,16 +1219,16 @@ Look for "2/2" ready replicas!
                 console.print("\n[yellow]Session disconnected.[/yellow]")
                 return False
 
-            if action == "check":
+            if action in ["check", "c"]:
                 # Real-time status monitoring
                 self.monitor_status(level_name, duration=10)
 
-            elif action == "guide":
+            elif action in ["guide", "g"]:
                 if RETRO_UI_ENABLED:
                     show_power_up_notification("guide")
                 self.show_step_by_step_guide(level_name)
 
-            elif action == "hints":
+            elif action in ["hints", "h"]:
                 # Unlock next hint level
                 current_hint_level += 1
                 if RETRO_UI_ENABLED:
@@ -1161,7 +1239,7 @@ Look for "2/2" ready replicas!
                     level_path, current_hint_level, show_all=False
                 )
 
-            elif action == "solution":
+            elif action in ["solution", "s"]:
                 console.print("\n[yellow]📄 Showing solution file...[/yellow]\n")
                 if RETRO_UI_ENABLED:
                     show_power_up_notification("solution")
@@ -1170,7 +1248,7 @@ Look for "2/2" ready replicas!
                     "[dim]💡 Use this as reference to fix the broken configuration[/dim]\n"
                 )
 
-            elif action == "validate":
+            elif action in ["validate", "v"]:
                 attempts += 1
                 console.print(f"\n[dim]⚔️  ATTEMPT #{attempts}[/dim]")
 
@@ -1240,13 +1318,26 @@ Look for "2/2" ready replicas!
                     if not Confirm.ask("Try again?", default=True):
                         return False
 
+            elif action in ["restart", "r"]:
+                if K8SQUEST_WEB:
+                    console.print(
+                        "\n[yellow]Restart is not available in web mode: the lab "
+                        "provisions the level environment. Reload the lab to reset it.[/yellow]\n"
+                    )
+                elif Confirm.ask(
+                    "Restart this level? Its resources will be deleted and redeployed.",
+                    default=True,
+                ):
+                    self.reset_mission(level_path)
+                    return RESTART_LEVEL
+
             elif action == "skip":
                 if Confirm.ask(
                     "Skip this level? (No XP will be awarded)", default=False
                 ):
                     return True
 
-            elif action == "quit":
+            elif action in ["quit", "q"]:
                 console.print(
                     "\n[yellow]👋 Thanks for playing K8sQuest! Progress saved.[/yellow]\n"
                 )
@@ -1261,7 +1352,7 @@ Look for "2/2" ready replicas!
             console.print(f"[red]Level '{level_name}' not found.[/red]")
             sys.exit(1)
         level_path = matches[0]
-        self.play_level(level_path, level_name)
+        self.play_level_with_restart(level_path, level_name)
 
     def play_specific_level(self):
         """Allow user to select and play a specific level"""
@@ -1351,8 +1442,7 @@ Look for "2/2" ready replicas!
                 self.progress["current_world"] = world_name
                 self.save_progress()
 
-                # Play the level
-                self.play_level(level_path, level_name)
+                self.play_level_with_restart(level_path, level_name)
 
                 # After playing, ask what to do next
                 console.print("\n[cyan]What would you like to do?[/cyan]")
@@ -1434,7 +1524,7 @@ Look for "2/2" ready replicas!
             self.progress["current_world"] = world_name
             self.save_progress()
 
-            if not self.play_level(level_path, level_name):
+            if not self.play_level_with_restart(level_path, level_name):
                 return False  # Player quit or stopped
 
         # World complete!
