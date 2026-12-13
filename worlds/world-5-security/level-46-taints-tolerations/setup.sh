@@ -26,5 +26,9 @@ echo "✅ Node taints:"
 kubectl get node "$NODE_NAME" -o jsonpath='{.spec.taints}'
 echo ""
 
+# The engine skips broken.yaml when a setup script exists, so apply it here
+echo "🚀 Deploying broken resources..."
+kubectl apply -f broken.yaml
+
 echo ""
 echo "✅ Setup complete! Node is tainted - pods need tolerations to schedule."

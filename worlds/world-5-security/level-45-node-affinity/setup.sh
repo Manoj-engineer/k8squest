@@ -25,5 +25,9 @@ kubectl label node "$NODE_NAME" accelerator=gpu --overwrite
 echo "✅ Node labels:"
 kubectl get node "$NODE_NAME" --show-labels
 
+# The engine skips broken.yaml when a setup script exists, so apply it here
+echo "🚀 Deploying broken resources..."
+kubectl apply -f broken.yaml
+
 echo ""
 echo "✅ Setup complete! Node is ready for GPU workload scheduling."
